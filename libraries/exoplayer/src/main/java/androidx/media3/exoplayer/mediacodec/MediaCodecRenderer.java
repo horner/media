@@ -775,7 +775,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               startPositionUs,
               offsetUs,
               durationUs,
-              streamFlags));
+              streamFlags,
+              mediaPeriodId));
       if (experimentalEnableProcessedStreamChangedAtStart) {
         onProcessedStreamChange();
       }
@@ -790,7 +791,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               startPositionUs,
               offsetUs,
               durationUs,
-              streamFlags));
+              streamFlags,
+              mediaPeriodId));
       if (outputStreamInfo.streamOffsetUs != C.TIME_UNSET) {
         onProcessedStreamChange();
       }
@@ -801,7 +803,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
               startPositionUs,
               offsetUs,
               durationUs,
-              streamFlags));
+              streamFlags,
+              mediaPeriodId));
     }
   }
 
@@ -2509,6 +2512,18 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
     return outputStreamInfo.streamOffsetUs;
   }
 
+  /**
+   * Returns the period supplying the current output, or the input period if output is unset or
+   * its period has left the timeline. The input can advance while the codec drains older samples.
+   */
+  @Nullable
+  protected final MediaSource.MediaPeriodId getOutputMediaPeriodId() {
+    @Nullable MediaSource.MediaPeriodId outputId = outputStreamInfo.mediaPeriodId;
+    return outputId != null && getTimeline().getIndexOfPeriod(outputId.periodUid) != C.INDEX_UNSET
+        ? outputId
+        : getMediaPeriodId();
+  }
+
   /** Returns the start position of the current output stream in microseconds. */
   protected final long getOutputStreamStartPositionUs() {
     return outputStreamInfo.startPositionUs;
@@ -2951,11 +2966,13 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
             /* startPositionUs= */ C.TIME_UNSET,
             /* streamOffsetUs= */ C.TIME_UNSET,
             /* durationUs= */ C.TIME_UNSET,
-            /* streamFlags= */ 0);
+            /* streamFlags= */ 0,
+            /* mediaPeriodId= */ null);
 
     private final long previousStreamLastBufferTimeUs;
     private final long startPositionUs;
     private final long streamOffsetUs;
+    @Nullable private final MediaSource.MediaPeriodId mediaPeriodId;
     private final TimedValueQueue<Format> formatQueue;
 
     private long durationUs;
@@ -2968,7 +2985,9 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
         long startPositionUs,
         long streamOffsetUs,
         long durationUs,
-        @SampleStream.Flags int streamFlags) {
+        @SampleStream.Flags int streamFlags,
+        @Nullable MediaSource.MediaPeriodId mediaPeriodId) {
+      this.mediaPeriodId = mediaPeriodId;
       this.previousStreamLastBufferTimeUs = previousStreamLastBufferTimeUs;
       this.startPositionUs = startPositionUs;
       this.streamOffsetUs = streamOffsetUs;

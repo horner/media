@@ -723,7 +723,7 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
           new AudioSink.AudioSinkConfig.Builder(audioSinkInputFormat)
               .setOutputChannelMapping(channelMap)
               .setTimeline(getTimeline())
-              .setMediaPeriodId(getMediaPeriodId())
+              .setMediaPeriodId(getOutputMediaPeriodId())
               .build());
     } catch (AudioSink.ConfigurationException e) {
       throw createRendererException(

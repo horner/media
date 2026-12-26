@@ -28,12 +28,14 @@ import static org.mockito.ArgumentMatchers.longThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.media.AudioFormat;
+import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -55,12 +57,16 @@ import androidx.media3.exoplayer.analytics.PlayerId;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.mediacodec.DefaultMediaCodecAdapterFactory;
+import androidx.media3.exoplayer.mediacodec.ForwardingMediaCodecAdapter;
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.SynchronousMediaCodecAdapter;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.test.utils.FakeClock;
 import androidx.media3.test.utils.FakeSampleStream;
+import androidx.media3.test.utils.FakeTimeline;
 import androidx.media3.test.utils.TestUtil;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -529,6 +535,87 @@ public class MediaCodecAudioRendererTest {
 
     shadowOf(Looper.getMainLooper()).idle();
     verify(rendererCapabilitiesListener).onRendererCapabilitiesChanged(mediaCodecAudioRenderer);
+  }
+
+  @Test
+  public void render_replaceStreamWithPendingOutput_configuresSinkForOutputPeriod()
+      throws Exception {
+    // Hold the first decoded buffer while read-ahead advances the renderer's input period.
+    AtomicBoolean holdOutput = new AtomicBoolean(true);
+    MediaCodecAdapter.Factory adapterFactory =
+        configuration ->
+            new ForwardingMediaCodecAdapter(
+                new SynchronousMediaCodecAdapter.Factory().createAdapter(configuration)) {
+              @Override
+              public int dequeueOutputBufferIndex(MediaCodec.BufferInfo bufferInfo) {
+                return holdOutput.get()
+                    ? MediaCodec.INFO_TRY_AGAIN_LATER
+                    : super.dequeueOutputBufferIndex(bufferInfo);
+              }
+            };
+    mediaCodecAudioRenderer =
+        new MediaCodecAudioRenderer(
+            ApplicationProvider.getApplicationContext(),
+            adapterFactory,
+            mediaCodecSelector,
+            /* enableDecoderFallback= */ false,
+            new Handler(Looper.getMainLooper()),
+            audioRendererEventListener,
+            audioSink);
+    mediaCodecAudioRenderer.init(/* index= */ 0, PlayerId.UNSET, Clock.DEFAULT);
+    FakeTimeline timeline =
+        new FakeTimeline(
+            new FakeTimeline.TimelineWindowDefinition.Builder()
+                .setPeriodCount(2)
+                .setDurationUs(2_000_000)
+                .setWindowPositionInFirstPeriodUs(0)
+                .build());
+    MediaSource.MediaPeriodId firstPeriod =
+        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0));
+    MediaSource.MediaPeriodId secondPeriod =
+        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(1));
+    mediaCodecAudioRenderer.setTimeline(timeline);
+    mediaCodecAudioRenderer.enable(
+        RendererConfiguration.DEFAULT,
+        new Format[] {AUDIO_AAC},
+        createSingleSampleStream(),
+        /* positionUs= */ 0,
+        /* joining= */ false,
+        /* mayRenderStartOfStream= */ true,
+        /* startPositionUs= */ 0,
+        /* offsetUs= */ 0,
+        firstPeriod);
+    mediaCodecAudioRenderer.start();
+
+    // Queue the entire first stream before the codec has returned its first decoded buffer.
+    for (int i = 0; i < 100 && !mediaCodecAudioRenderer.hasReadStreamToEnd(); i++) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    }
+    assertThat(mediaCodecAudioRenderer.hasReadStreamToEnd()).isTrue();
+    verify(audioSink, never()).configure(any());
+    mediaCodecAudioRenderer.replaceStream(
+        new Format[] {AUDIO_AAC},
+        createSingleSampleStream(),
+        /* startPositionUs= */ 1_000_000,
+        /* offsetUs= */ 1_000_000,
+        secondPeriod);
+    mediaCodecAudioRenderer.setCurrentStreamFinal();
+    holdOutput.set(false);
+    for (int i = 0; i < 100 && !mediaCodecAudioRenderer.isEnded(); i++) {
+      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+    }
+    assertThat(mediaCodecAudioRenderer.isEnded()).isTrue();
+
+    ArgumentCaptor<AudioSink.AudioSinkConfig> configs =
+        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+    InOrder inOrderAudioSink = inOrder(audioSink);
+    inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(0);
+    inOrderAudioSink.verify(audioSink).configure(configs.capture());
+    inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(1_000_000);
+    inOrderAudioSink.verify(audioSink).configure(configs.capture());
+    assertThat(configs.getAllValues().stream().map(config -> config.mediaPeriodId))
+        .containsExactly(firstPeriod, secondPeriod)
+        .inOrder();
   }
 
   @Test
@@ -1667,6 +1754,20 @@ public class MediaCodecAudioRendererTest {
 
     // Should return false immediately (no grace period) because grace period state was reset
     assertThat(mediaCodecAudioRenderer.isReady()).isFalse();
+  }
+
+  private static FakeSampleStream createSingleSampleStream() {
+    FakeSampleStream stream =
+        new FakeSampleStream(
+            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+            /* mediaSourceEventDispatcher= */ null,
+            DrmSessionManager.DRM_UNSUPPORTED,
+            new DrmSessionEventListener.EventDispatcher(),
+            AUDIO_AAC,
+            ImmutableList.of(
+                oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME), END_OF_STREAM_ITEM));
+    stream.writeData(/* startPositionUs= */ 0);
+    return stream;
   }
 
   private void setupRendererWithFakeClock(FakeClock fakeClock) {
