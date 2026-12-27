@@ -1,0 +1,25 @@
+Media3 main 2cd080ba32f49ea42681763c027dda75ae0a92ff
+JDK 21, Gradle 9.6.1, Android SDK 37.2, Robolectric
+
+Regression patch alone, 20 stream replacement cases, 1 failure
+render_replaceStream_configuresAudioSinkWithOutputPeriodAndOffset
+com.google.common.truth.AssertionErrorWithFacts: missing (1)   : androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@24c7e4ff
+unexpected (1): androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@361dd4c3
+---
+expected      : [androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@24c7e4ff, androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@361dd4c3]
+but was       : [androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@361dd4c3, androidx.media3.exoplayer.source.MediaSource$MediaPeriodId@361dd4c3]
+
+With renderer patch
+ExoPlayer nullnessCheck passed
+google-java-format 1.28.0 on changed lines passed
+git diff --check passed
+
+androidx.media3.exoplayer.audio.MediaCodecAudioRendererTest   342 passed   0 skipped
+androidx.media3.exoplayer.mediacodec.MediaCodecRendererTest   42 passed   0 skipped
+androidx.media3.transformer.AudioGraphInputAudioSinkTest   12 passed   0 skipped
+androidx.media3.transformer.AudioGraphInputTest   38 passed   0 skipped
+androidx.media3.transformer.AudioGraphTest   33 passed   0 skipped
+androidx.media3.transformer.DefaultAudioMixerTest   43 passed   5 skipped
+Total   510 passed   5 skipped   0 failures   0 errors
+
+No further device run on this revision. Galaxy observations are from Media3 1.11.1.

@@ -1,0 +1,262 @@
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/audio/MediaCodecAudioRenderer.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/audio/MediaCodecAudioRenderer.java
+index 10047d2..f313304 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/audio/MediaCodecAudioRenderer.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/audio/MediaCodecAudioRenderer.java
+@@ -73,6 +73,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer;
+ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
+ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException;
++import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
+ import androidx.media3.extractor.VorbisUtil;
+ import com.google.common.collect.ImmutableList;
+ import com.google.common.primitives.ImmutableIntArray;
+@@ -815,12 +816,19 @@ public class MediaCodecAudioRenderer extends MediaCodecRenderer implements Media
+           audioSink.handleDiscontinuity();
+         }
+       }
++      @Nullable MediaPeriodId outputPeriodId = getOutputStreamMediaPeriodId();
++      if (outputPeriodId != null
++          && !getTimeline().isEmpty()
++          && getTimeline().getIndexOfPeriod(outputPeriodId.periodUid) == C.INDEX_UNSET) {
++        // A playlist update removed the outgoing period while the codec was draining it.
++        outputPeriodId = getMediaPeriodId();
++      }
+       audioSink.configure(
+           new AudioSink.AudioSinkConfig.Builder(audioSinkInputFormat)
+               .setOriginalMimeType(originalMimeType)
+               .setOutputChannelMapping(channelMap)
+               .setTimeline(getTimeline())
+-              .setMediaPeriodId(getMediaPeriodId())
++              .setMediaPeriodId(outputPeriodId)
+               .build());
+       if (getCodec() != null && decryptOnlyCodecFormat == null) {
+         if (format != currentOutputFormat) {
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java
+index ee64515..6f10bcc 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/mediacodec/MediaCodecRenderer.java
+@@ -16,6 +16,7 @@
+ package androidx.media3.exoplayer.mediacodec;
+ 
+ import static android.os.Build.VERSION.SDK_INT;
++import static androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP;
+ import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_DRM_SESSION_CHANGED;
+ import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_REUSE_NOT_IMPLEMENTED;
+ import static androidx.media3.exoplayer.DecoderReuseEvaluation.DISCARD_REASON_WORKAROUND;
+@@ -45,6 +46,7 @@ import androidx.annotation.CallSuper;
+ import androidx.annotation.CheckResult;
+ import androidx.annotation.IntDef;
+ import androidx.annotation.RequiresApi;
++import androidx.annotation.RestrictTo;
+ import androidx.media3.common.C;
+ import androidx.media3.common.Flags;
+ import androidx.media3.common.Format;
+@@ -730,7 +732,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+               startPositionUs,
+               offsetUs,
+               durationUs,
+-              streamFlags));
++              streamFlags,
++              mediaPeriodId));
+       if (shouldProcessStreamChangeAtStart()
+           || Flags.isEnabled(Flags.FLAG_PROCESSED_STREAM_CHANGED_AT_START)) {
+         onProcessedStreamChange();
+@@ -746,7 +749,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+               startPositionUs,
+               offsetUs,
+               durationUs,
+-              streamFlags));
++              streamFlags,
++              mediaPeriodId));
+       if (outputStreamInfo.streamOffsetUs != C.TIME_UNSET) {
+         onProcessedStreamChange();
+       }
+@@ -761,7 +765,8 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+               startPositionUs,
+               offsetUs,
+               durationUs,
+-              streamFlags));
++              streamFlags,
++              mediaPeriodId));
+     }
+   }
+ 
+@@ -2627,6 +2632,17 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+     return outputStreamInfo.streamOffsetUs;
+   }
+ 
++  /**
++   * Returns the period ID for the current output stream, or null if the stream is unset.
++   *
++   * <p>The input may already have advanced to the next period while the codec is still draining
++   * buffers from this period.
++   */
++  @RestrictTo(LIBRARY_GROUP)
++  protected final MediaSource.@Nullable MediaPeriodId getOutputStreamMediaPeriodId() {
++    return outputStreamInfo.mediaPeriodId;
++  }
++
+   /** Returns the start position of the current output stream in microseconds. */
+   protected final long getOutputStreamStartPositionUs() {
+     return outputStreamInfo.startPositionUs;
+@@ -3090,12 +3106,14 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+             /* startPositionUs= */ C.TIME_UNSET,
+             /* streamOffsetUs= */ C.TIME_UNSET,
+             /* durationUs= */ C.TIME_UNSET,
+-            /* streamFlags= */ 0);
++            /* streamFlags= */ 0,
++            /* mediaPeriodId= */ null);
+ 
+     private final long previousStreamLastBufferTimeUs;
+     private final int previousStreamQueuedInputCount;
+     private final long startPositionUs;
+     private final long streamOffsetUs;
++    private final MediaSource.@Nullable MediaPeriodId mediaPeriodId;
+     private final TimedValueQueue<Format> formatQueue;
+ 
+     private long durationUs;
+@@ -3110,14 +3128,16 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+         long startPositionUs,
+         long streamOffsetUs,
+         long durationUs,
+-        @SampleStream.Flags int streamFlags) {
++        @SampleStream.Flags int streamFlags,
++        MediaSource.@Nullable MediaPeriodId mediaPeriodId) {
+       this(
+           previousStreamLastBufferTimeUs,
+           /* previousStreamQueuedInputCount= */ C.INDEX_UNSET,
+           startPositionUs,
+           streamOffsetUs,
+           durationUs,
+-          streamFlags);
++          streamFlags,
++          mediaPeriodId);
+     }
+ 
+     private OutputStreamInfo(
+@@ -3126,12 +3146,14 @@ public abstract class MediaCodecRenderer extends BaseRenderer {
+         long startPositionUs,
+         long streamOffsetUs,
+         long durationUs,
+-        @SampleStream.Flags int streamFlags) {
++        @SampleStream.Flags int streamFlags,
++        MediaSource.@Nullable MediaPeriodId mediaPeriodId) {
+       this.previousStreamLastBufferTimeUs = previousStreamLastBufferTimeUs;
+       this.previousStreamQueuedInputCount = previousStreamQueuedInputCount;
+       this.startPositionUs = startPositionUs;
+       this.resetPositionUs = startPositionUs;
+       this.streamOffsetUs = streamOffsetUs;
++      this.mediaPeriodId = mediaPeriodId;
+       this.durationUs = durationUs;
+       this.streamFlags = streamFlags;
+       this.formatQueue = new TimedValueQueue<>();
+diff --git a/libraries/exoplayer/src/test/java/androidx/media3/exoplayer/audio/MediaCodecAudioRendererTest.java b/libraries/exoplayer/src/test/java/androidx/media3/exoplayer/audio/MediaCodecAudioRendererTest.java
+index 518a37c..8b3604b 100644
+--- a/libraries/exoplayer/src/test/java/androidx/media3/exoplayer/audio/MediaCodecAudioRendererTest.java
++++ b/libraries/exoplayer/src/test/java/androidx/media3/exoplayer/audio/MediaCodecAudioRendererTest.java
+@@ -88,6 +88,7 @@ import androidx.media3.exoplayer.source.MediaSource;
+ import androidx.media3.exoplayer.upstream.DefaultAllocator;
+ import androidx.media3.test.utils.FakeClock;
+ import androidx.media3.test.utils.FakeSampleStream;
++import androidx.media3.test.utils.FakeTimeline;
+ import androidx.media3.test.utils.Media3FlagsRule;
+ import androidx.media3.test.utils.TestUtil;
+ import androidx.test.core.app.ApplicationProvider;
+@@ -874,32 +875,42 @@ public class MediaCodecAudioRendererTest {
+   }
+ 
+   @Test
+-  public void render_callsAudioSinkSetOutputStreamOffset_whenReplaceStream() throws Exception {
++  public void render_replaceStream_configuresAudioSinkWithOutputPeriodAndOffset() throws Exception {
++    checkAudioSinkAfterStreamReplacement(/* removeFirstPeriod= */ false);
++  }
++
++  @Test
++  public void render_replaceStreamWithFirstPeriodRemoved_usesRemainingPeriod() throws Exception {
++    checkAudioSinkAfterStreamReplacement(/* removeFirstPeriod= */ true);
++  }
++
++  private void checkAudioSinkAfterStreamReplacement(boolean removeFirstPeriod) throws Exception {
++    // With the synchronous adapter, the first render reads the input before draining its output.
++    codecAdapterFactory.forceDisableAsynchronous();
+     FakeSampleStream fakeSampleStream1 =
+-        new FakeSampleStream(
+-            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+-            /* mediaSourceEventDispatcher= */ null,
+-            DrmSessionManager.DRM_UNSUPPORTED,
+-            new DrmSessionEventListener.EventDispatcher(),
++        createFakeSampleStream(
+             AUDIO_AAC,
+             ImmutableList.of(
+                 oneByteSample(/* timeUs= */ 0, C.BUFFER_FLAG_KEY_FRAME),
+                 oneByteSample(/* timeUs= */ 1_000),
+                 END_OF_STREAM_ITEM));
+-    fakeSampleStream1.writeData(/* startPositionUs= */ 0);
+     FakeSampleStream fakeSampleStream2 =
+-        new FakeSampleStream(
+-            new DefaultAllocator(/* trimOnReset= */ true, /* individualAllocationSize= */ 1024),
+-            /* mediaSourceEventDispatcher= */ null,
+-            DrmSessionManager.DRM_UNSUPPORTED,
+-            new DrmSessionEventListener.EventDispatcher(),
++        createFakeSampleStream(
+             AUDIO_AAC,
+             ImmutableList.of(
+                 oneByteSample(/* timeUs= */ 1_000_000, C.BUFFER_FLAG_KEY_FRAME),
+                 oneByteSample(/* timeUs= */ 1_001_000),
+                 END_OF_STREAM_ITEM));
+-    fakeSampleStream2.writeData(/* startPositionUs= */ 0);
+-    MediaSource.MediaPeriodId mediaPeriodId = new MediaSource.MediaPeriodId(new Object());
++    FakeTimeline.TimelineWindowDefinition firstWindow =
++        new FakeTimeline.TimelineWindowDefinition.Builder().setUid("first").build();
++    FakeTimeline.TimelineWindowDefinition secondWindow =
++        new FakeTimeline.TimelineWindowDefinition.Builder().setUid("second").build();
++    FakeTimeline timeline = new FakeTimeline(firstWindow, secondWindow);
++    mediaCodecAudioRenderer.setTimeline(timeline);
++    MediaSource.MediaPeriodId firstPeriodId =
++        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(0));
++    MediaSource.MediaPeriodId secondPeriodId =
++        new MediaSource.MediaPeriodId(timeline.getUidOfPeriod(1));
+     mediaCodecAudioRenderer.enable(
+         RendererConfiguration.DEFAULT,
+         new Format[] {AUDIO_AAC},
+@@ -909,26 +920,35 @@ public class MediaCodecAudioRendererTest {
+         /* mayRenderStartOfStream= */ true,
+         /* startPositionUs= */ 0,
+         /* offsetUs= */ 0,
+-        mediaPeriodId);
++        firstPeriodId);
+ 
+     mediaCodecAudioRenderer.start();
+     while (!mediaCodecAudioRenderer.hasReadStreamToEnd()) {
+       mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
+     }
++    verify(audioSink, never()).configure(any());
+     mediaCodecAudioRenderer.replaceStream(
+         new Format[] {AUDIO_AAC},
+         fakeSampleStream2,
+         /* startPositionUs= */ 1_000_000,
+         /* offsetUs= */ 1_000_000,
+-        mediaPeriodId);
+-    mediaCodecAudioRenderer.setCurrentStreamFinal();
+-    while (!mediaCodecAudioRenderer.isEnded()) {
+-      mediaCodecAudioRenderer.render(/* positionUs= */ 0, /* elapsedRealtimeUs= */ 0);
++        secondPeriodId);
++    if (removeFirstPeriod) {
++      mediaCodecAudioRenderer.setTimeline(new FakeTimeline(secondWindow));
+     }
++    mediaCodecAudioRenderer.setCurrentStreamFinal();
++    renderUntilEnded();
+ 
++    ArgumentCaptor<AudioSink.AudioSinkConfig> configs =
++        ArgumentCaptor.forClass(AudioSink.AudioSinkConfig.class);
+     InOrder inOrderAudioSink = inOrder(audioSink);
+     inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(0);
++    inOrderAudioSink.verify(audioSink).configure(configs.capture());
+     inOrderAudioSink.verify(audioSink).setOutputStreamOffsetUs(1_000_000);
++    inOrderAudioSink.verify(audioSink).configure(configs.capture());
++    assertThat(configs.getAllValues().stream().map(config -> config.mediaPeriodId))
++        .containsExactly(removeFirstPeriod ? secondPeriodId : firstPeriodId, secondPeriodId)
++        .inOrder();
+   }
+ 
+   @Test
